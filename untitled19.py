@@ -5,11 +5,11 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 # ページ設定
-st.set_page_config(page_title="シロアリ群飛リスクアナライザー", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Termite Swarm Predictor", layout="wide", initial_sidebar_state="expanded")
 
-st.title("🐜 気象＆シロアリ群飛リスクアナライザー (完全版)")
+st.title("🐜 Termite Swarm Predictor (気象＆シロアリ群飛予測)")
 st.markdown("""
-過去30日間の気象データと予報から、羽アリ（イエシロアリ等）が一斉に飛び立つ気象条件を満たした日時を特定します。
+過去の気象データと予報から、羽アリ（イエシロアリ等）が一斉に飛び立つ気象条件を満たした日時を特定します。
 左側のサイドバーで条件を微調整し、過去の「大発生日」の気象傾向を分析しましょう。
 """)
 
@@ -33,6 +33,7 @@ with st.sidebar:
     threshold_temp = st.slider("最低気温 (℃)", min_value=20.0, max_value=35.0, value=25.0, step=0.5)
     threshold_hum = st.slider("最低湿度 (%)", min_value=50, max_value=100, value=80, step=1)
     threshold_wind = st.slider("最大風速 (m/s)", min_value=1.0, max_value=10.0, value=5.0, step=0.5)
+    threshold_rain = st.slider("最大降水量 (mm)", min_value=0.0, max_value=10.0, value=0.0, step=0.5, help="雨が降っていると飛べないため、通常は0.0mmを指定します")
 
 # ==========================
 # データ取得関数
@@ -43,7 +44,7 @@ def fetch_weather_data(latitude, longitude, past, forecast):
     params = {
         "latitude": latitude,
         "longitude": longitude,
-        "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m",
+        "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation",
         "timezone": "Asia/Tokyo",
         "past_days": past,
         "forecast_days": forecast,
@@ -59,7 +60,8 @@ def fetch_weather_data(latitude, longitude, past, forecast):
     df = df.rename(columns={
         "temperature_2m": "気温(℃)",
         "relative_humidity_2m": "湿度(%)",
-        "wind_speed_10m": "風速(m/s)"
+        "wind_speed_10m": "風速(m/s)",
+        "precipitation": "降水量(mm)"
     })
     return df
 
@@ -70,8 +72,13 @@ try:
     with st.spinner("気象データを取得・解析中..."):
         df = fetch_weather_data(lat, lon, past_days, forecast_days)
 
-    # ユーザーが設定したしきい値で判定
-    df["警戒アラート"] = (df["気温(℃)"] >= threshold_temp) & (df["湿度(%)"] >= threshold_hum) & (df["風速(m/s)"] <= threshold_wind)
+    # ユーザーが設定したしきい値で判定（降水量の条件を追加）
+    df["警戒アラート"] = (
+        (df["気温(℃)"] >= threshold_temp) & 
+        (df["湿度(%)"] >= threshold_hum) & 
+        (df["風速(m/s)"] <= threshold_wind) & 
+        (df["降水量(mm)"] <= threshold_rain)
+    )
     
     # 日付列を追加
     df['日付'] = df['time'].dt.date
@@ -122,12 +129,12 @@ try:
     st.header("🔍 特定日の詳細グラフ (時間単位)")
     st.markdown("上の日別グラフでアタリをつけた「大発生日」を選択し、その日の気象推移を確認します。")
 
-    # 日付選択のドロップダウン（デフォルトは過去の大発生日などを想定し、リストの少し前を選択）
+    # 日付選択のドロップダウン
     available_dates = sorted(list(df['日付'].unique()))
     
     # デフォルトの日付を選択（もし6/8が含まれていればそれを、なければ直近の日付）
-    default_date_idx = len(available_dates) - 1 # 初期値は最新日
-    target_date_str = pd.to_datetime("2026-06-08").date() # ユーザーが指定していた大発生日
+    default_date_idx = len(available_dates) - 1 
+    target_date_str = pd.to_datetime("2026-06-08").date()
     if target_date_str in available_dates:
         default_date_idx = available_dates.index(target_date_str)
 
@@ -155,6 +162,11 @@ try:
         go.Scatter(x=detail_df["time"], y=detail_df["風速(m/s)"], name="風速(m/s)", line=dict(color="gray", dash="dot")),
         secondary_y=True,
     )
+    # 降水量（右軸に薄い棒グラフで表示）
+    fig_detail.add_trace(
+        go.Bar(x=detail_df["time"], y=detail_df["降水量(mm)"], name="降水量(mm)", marker_color="aqua", opacity=0.4),
+        secondary_y=True,
+    )
 
     # アラートのハイライト
     if not alert_df_detail.empty:
@@ -178,14 +190,17 @@ try:
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
     )
     fig_detail.update_yaxes(title_text="気温(℃) / 湿度(%)", secondary_y=False)
-    fig_detail.update_yaxes(title_text="風速(m/s)", secondary_y=True, range=[0, max(10, detail_df["風速(m/s)"].max() + 2)])
+    
+    # 右軸のスケール調整（風速と降水量があるため、最大値を少し余裕を持たせる）
+    max_wind_or_rain = max(detail_df["風速(m/s)"].max(), detail_df["降水量(mm)"].max())
+    fig_detail.update_yaxes(title_text="風速(m/s) / 降水量(mm)", secondary_y=True, range=[0, max(10, max_wind_or_rain + 2)])
 
     st.plotly_chart(fig_detail, use_container_width=True)
 
     # 生データ表示
     with st.expander("📝 この日の詳細データテーブルを表示"):
-        # 見やすくフォーマット
-        display_df = detail_df[['time', '気温(℃)', '湿度(%)', '風速(m/s)', '警戒アラート']].copy()
+        # 降水量も含めて表示
+        display_df = detail_df[['time', '気温(℃)', '湿度(%)', '風速(m/s)', '降水量(mm)', '警戒アラート']].copy()
         display_df['time'] = display_df['time'].dt.strftime('%H:%M')
         display_df = display_df.set_index('time')
         st.dataframe(display_df.style.apply(lambda x: ['background: #ffcccc' if v else '' for v in x], subset=['警戒アラート']), use_container_width=True)
